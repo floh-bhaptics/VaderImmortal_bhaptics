@@ -9,7 +9,7 @@ Intensity is 1.0 and there is no direction unless noted. `_l/r` means two events
 | Event | Plays when | Intensity, direction |
 |---|---|---|
 | `heartbeat` | Mod connected; every second below 35 % health | |
-| `hit` | Player is hit | angle of the shot or blade |
+| `hit` | Player is hit | angle of the shot or blade if the game reports it, otherwise the front. In the Dojo of episode III it doesn't. |
 | `lightsaber_l/r` | Lightsaber in the hand is on, restarted every 180 ms | 0.35 - 1.0 by blade speed |
 | `force_l/r` | Something is held or pulled with the Force, restarted every 980 ms | |
 | `grab_l/r` | Hand grabs something, or a hold while climbing | |
@@ -34,7 +34,7 @@ The mod has no hooks. It reads the player, the hands and what they hold many tim
 - `UE4SS_Signatures\FName_Constructor.lua`: the scan of UE4SS finds two candidates for `FName::FName(wchar_t*)` and gives up with "PS scan timed out". The script returns 0 for wrong matches and must never return nil: UE4SS leaves a nil on its Lua stack and then rejects all later matches as well.
 - The hooks of UE4SS, its sample mods and the object cache are turned off, because the game crashes on startup otherwise.
 
-**The game thread:** `ExecuteInGameThread` of UE4SS 3.0.1 waits for the next `ProcessEvent` call, but UE4SS doesn't notice any in this game, so nothing ever ran. `lib\game_thread.dll` (source: `native\game_thread.c`) runs the waiting functions from the game's message queue instead, about once per frame. It also checks if UE4SS uses the right function as `ProcessEvent`, corrects that if necessary, and writes what it finds to `game_thread.log` next to `main.lua`.
+**The game thread:** `ExecuteInGameThread` of UE4SS 3.0.1 waits for the next `ProcessEvent` call, but UE4SS never sees one here: it expects the function at entry 63 of the table of virtual functions, and in this game it is entry 64. `lib\game_thread.dll` (source: `native\game_thread.c`) runs the waiting functions from the game's message queue instead, about once per frame. It also corrects the entry, which is needed to call the game's functions, and writes what it finds to `game_thread.log` next to `main.lua`.
 
 **Property names** have to be fixed text in the code. UE4SS 3.0.1 remembers the memory address of every name that is used as `object[name]`.
 

@@ -14,9 +14,9 @@
 local APP_ID  = "6b2be38a9ef0984122e01e0d"
 local API_KEY = "CsluR3DSP09dufzIgmDr"
 
-local MOD_VERSION = "0.1.2"  -- keep in sync with the release tag (v0.1.0)
+local MOD_VERSION = "1.0.0"  -- keep in sync with the release tag (v1.0.0)
 local MOD_TAG     = "[VaderImmortal_bhaptics] "
-local DEBUG       = true     -- true: log effects, state changes and timing. Set to false for a release!
+local DEBUG       = false    -- true: log effects, state changes and timing. Set to false for a release!
 
 -- ─── Tuning ───────────────────────────────────────────────────────────────────
 
@@ -33,6 +33,7 @@ local HUM_MS        = 180    -- lightsaber: the 200 ms pattern starts again afte
 local HUM_IDLE      = 0.35   -- intensity while the saber is held still
 local HUM_SLOW      = 100    -- blade speed (cm/s) where the intensity begins to rise
 local HUM_FAST      = 1200   -- blade speed with full intensity
+local HUM_MAX       = 20000  -- anything faster is a jump, e.g. into the other hand
 local FORCE_MS      = 980    -- Force: the 1 s pattern starts again after this time
 local CHOKE_MS      = 980    -- same for being choked
 
@@ -318,6 +319,19 @@ local function HitTick(player)
     Effect("Hit", 1.0, angle)
 end
 
+-- WasRecentlyHit() doesn't notice the hits in the Dojo of episode III. This collects what else
+-- could tell their direction.
+local function DescribeDamage(player)
+    local hit = Call(player, "WasRecentlyHit", 5.0, hitLocation, hitDirection)
+    local at, way = ToVector(hitLocation) or {}, ToVector(hitDirection) or {}
+    Debug("Damage without a hit. Last hit: %s, at %.0f %.0f %.0f, direction %.2f %.2f %.2f", tostring(hit),
+        at.X or 0, at.Y or 0, at.Z or 0, way.X or 0, way.Y or 0, way.Z or 0)
+    local turn = Struct(Prop(player, "SM_PlayerDamagePlane"), "RelativeRotation")
+    local ran, text = pcall(function() return string.format("%.0f %.0f %.0f", turn.Pitch, turn.Yaw, turn.Roll) end)
+    Debug("Damage plane: rotation %s, directional %s, opponent %s", ran and text or "unknown",
+        tostring(Value(player, "UsingDirectionalHalo")), ShortName(Prop(player, "EnemyOpponent")))
+end
+
 local function HealthTick(player)
     local component = Prop(player, "WKNDHealth")
     local value, max = Call(component, "GetCurrentHealth"), Value(component, "InitialHealth")
@@ -329,7 +343,7 @@ local function HealthTick(player)
     -- Damage that HitTick didn't notice
     if old and new < old and new > 0 and Settled() and NowMs() - hitAt > 400 then
         hitAt = NowMs()
-        Debug("Damage without a hit")
+        if DEBUG then DescribeDamage(player) end
         Effect("Hit")
     end
     if new <= 0 and old and old > 0 and not dead and Settled() then Effect("Death") end
@@ -390,9 +404,11 @@ local FORCE_GRAB, FORCE_SUMMON, FORCE_THROW, FORCE_THROW_SABER = 2, 3, 4, 5
 -- EForceItemState: vibrating, floating (2, 3, 11), on its way to the hand
 local LIFTED = { [1] = true, [2] = true, [3] = true, [4] = true, [11] = true }
 
+local FORCE_THROWN = 7      -- EForceItemState as well
+
 local FORCE_NAMES = {
-    L = { anim = "ForceHandStateLeft",  hand = "LeftHandedForce",  stream = "LeftHandedStream"  },
-    R = { anim = "ForceHandStateRight", hand = "RightHandedForce", stream = "RightHandedStream" },
+    L = { anim = "ForceHandStateLeft",  hand = "LeftHandedForce",  stream = "LeftHandedStream",  last = "CachedForceItemComponent_Left"  },
+    R = { anim = "ForceHandStateRight", hand = "RightHandedForce", stream = "RightHandedStream", last = "CachedForceItemComponent_Right" },
 }
 
 local function ForceTick(player, side)
@@ -415,6 +431,16 @@ local function ForceTick(player, side)
         end
     end
     hand.force, hand.itemState = state, itemState
+
+    -- The animation doesn't show every throw, but the last item of the hand remembers it
+    local last = Value(Prop(player, names.last), "State")
+    if last ~= hand.lastItem then
+        Debug("Force %s: last item %s", side, tostring(last))
+        if last == FORCE_THROWN and hand.lastItem ~= nil and Settled() and not Throttled("ForceThrow" .. side, 300) then
+            Effect("ForceThrow_" .. side)
+        end
+    end
+    hand.lastItem = last
 
     -- Lightning (episode III): there is a stream with somebody at the other end
     local stream = Prop(power, names.stream)
@@ -443,6 +469,7 @@ local function SaberTick(hand, side, saber, first)
 
     if on then
         local speed = Call(saber, "GetBladeSpeed") or (HUM_SLOW + HUM_FAST) / 2
+        if speed > HUM_MAX then speed = 0 end
         hand.topSpeed = math.max(hand.topSpeed or 0, speed)
         if DEBUG and hand.topSpeed > 0 and not Throttled("Speed" .. side, 5000) then
             Debug("Saber %s: top speed %.1f in the last 5 s", side, hand.topSpeed)
@@ -521,7 +548,10 @@ end
 -- ─── Controller haptics ───────────────────────────────────────────────────────
 -- The game's own controller effects tell about things that can't be seen elsewhere.
 
-local HAPTIC_EVENTS = { HapticCurve_SaberDeflection = "Deflect", HapticCurve_SaberParry = "SaberClash" }
+-- The game calls it a parry when a blaster shot is blocked.
+local HAPTIC_EVENTS = { HapticCurve_SaberDeflection = "Deflect", HapticCurve_SaberParry = "Deflect",
+                        SplitInTwoHapticFeedback = "SaberCut" }
+local HAPTIC_KEYS   = { SaberCut = "Cut" }     -- shared with SaberTick
 local HAPTIC_SIDES  = { [0] = { "L" }, [1] = { "R" }, [2] = { "L", "R" } }      -- ENTHapticHands
 
 local function HapticsTick(player)
@@ -539,7 +569,7 @@ local function HapticsTick(player)
         local event = HAPTIC_EVENTS[name]
         if not event or not Settled() then return end
         for _, side in ipairs(HAPTIC_SIDES[sides] or {}) do
-            if not Throttled((event == "SaberClash" and "Clash" or event) .. side, 100) then Effect(event .. "_" .. side) end
+            if not Throttled((HAPTIC_KEYS[event] or event) .. side, 100) then Effect(event .. "_" .. side) end
         end
     end)
     haptics = current

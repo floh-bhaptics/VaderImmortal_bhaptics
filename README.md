@@ -9,6 +9,6 @@ bhaptics support for Vader Immortal, episodes I, II and III (PC / Rift version)
 ## Supported effects
 - **Lightsaber:** humming, stronger when you swing it, clashing, cutting, deflecting, switching on and off, throwing
 - **Force:** grabbing, throwing, lightning
-- **Damage:** hits with direction, being choked, heartbeat at low health, death
+- **Damage:** hits, being choked, heartbeat at low health, death
 - **Hands:** grabbing, climbing, holsters, blaster recoil
 - **Surroundings:** explosions, rumbling, landing after a fall
