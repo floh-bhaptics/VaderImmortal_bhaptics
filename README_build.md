@@ -34,6 +34,8 @@ The mod has no hooks. It reads the player, the hands and what they hold many tim
 - `UE4SS_Signatures\FName_Constructor.lua`: the scan of UE4SS finds two candidates for `FName::FName(wchar_t*)` and gives up with "PS scan timed out". The script returns 0 for wrong matches and must never return nil: UE4SS leaves a nil on its Lua stack and then rejects all later matches as well.
 - The hooks of UE4SS, its sample mods and the object cache are turned off, because the game crashes on startup otherwise.
 
+**The game thread:** `ExecuteInGameThread` of UE4SS 3.0.1 waits for the next `ProcessEvent` call, but UE4SS doesn't notice any in this game, so nothing ever ran. `lib\game_thread.dll` (source: `native\game_thread.c`) runs the waiting functions from the game's message queue instead, about once per frame. It also checks if UE4SS uses the right function as `ProcessEvent`, corrects that if necessary, and writes what it finds to `game_thread.log` next to `main.lua`.
+
 **Property names** have to be fixed text in the code. UE4SS 3.0.1 remembers the memory address of every name that is used as `object[name]`.
 
 **Object references** are never kept between passes, because a stale one can crash the game.

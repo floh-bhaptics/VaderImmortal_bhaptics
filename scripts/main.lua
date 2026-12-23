@@ -14,7 +14,7 @@
 local APP_ID  = "6b2be38a9ef0984122e01e0d"
 local API_KEY = "CsluR3DSP09dufzIgmDr"
 
-local MOD_VERSION = "0.1.0"  -- keep in sync with the release tag (v0.1.0)
+local MOD_VERSION = "0.1.1"  -- keep in sync with the release tag (v0.1.0)
 local MOD_TAG     = "[VaderImmortal_bhaptics] "
 local DEBUG       = true     -- true: log effects, state changes and timing. Set to false for a release!
 
@@ -67,17 +67,31 @@ if not ok then
     return
 end
 
--- Tells if this is the game's main thread. See native\game_thread.c for the odd way to call it.
-local IsGameThread
+-- UE4SS 3.0.1 doesn't run anything in the game thread of this game by itself, so
+-- game_thread.dll does it. See native\game_thread.c, also for the odd way to call it.
+local IsGameThread, Prepare, StartPump
+local nativeLog
 do
     local path = package.searchpath("game_thread", package.cpath)
-    local func = path and package.loadlib(path, "is_game_thread")
-    if func then
-        IsGameThread = function() return func(true) == true end
-        IsGameThread()      -- finds the main thread, which takes a moment
-    else
-        Log("WARNING: Could not load game_thread.dll. The game might crash now and then, or not close completely.")
+    local function Load(name)
+        return path and package.loadlib(path, name) or nil
     end
+    local isGameThread = Load("is_game_thread")
+    Prepare, StartPump = Load("prepare"), Load("start_pump")
+    if not isGameThread or not Prepare or not StartPump then
+        Log("ERROR: Could not load game_thread.dll")
+        return
+    end
+    IsGameThread = function() return isGameThread(true) == true end
+    IsGameThread()      -- finds the main thread, which takes a moment
+    nativeLog = path:gsub("%.dll$", ".log")
+end
+
+local function LogNative()
+    local file = io.open(nativeLog, "r")
+    if not file then return end
+    for line in file:lines() do Log("  " .. line) end
+    file:close()
 end
 
 local LOG_ONLY = APP_ID == "" or API_KEY == ""
@@ -603,6 +617,7 @@ end
 
 local passes, busyMs, statsAt, slowestMs = 0, 0, NowMs(), 0
 local wrongThread, rightThread = 0, false
+local safe = false      -- false: the game's functions can't be called, so only the greeting plays
 
 local function Tick()
     local start = NowMs()
@@ -612,7 +627,7 @@ local function Tick()
         Effect("HeartBeat")
     end
 
-    local player = ReadyPlayer()
+    local player = safe and ReadyPlayer() or nil
     if player ~= nil then
         Part("Left hand",   HandTick,  player, "L")
         Part("Right hand",  HandTick,  player, "R")
@@ -658,18 +673,17 @@ local function Pass()
     local spins = 0
     while not started and spins < 1000000 do spins = spins + 1 end
 
-    -- ExecuteInGameThread() can also end up in one of Unreal's worker threads, where
+    -- The hook of UE4SS could also run this in one of Unreal's worker threads, where
     -- using game objects can crash the game. Try again then.
-    if IsGameThread ~= nil and not IsGameThread() then
+    if not IsGameThread() then
         wrongThread = wrongThread + 1
-        if not rightThread and wrongThread > 2000 then
-            Log("WARNING: The game thread was not recognized, going on without the check.")
-            IsGameThread = nil
-        end
         ExecuteWithDelay(1, Next)
         return
     end
-    rightThread = true
+    if not rightThread then
+        rightThread = true
+        Debug("First pass in the game thread")
+    end
     Part("Main loop", Tick)
     ExecuteWithDelay(PAUSE_MS, Next)
 end
@@ -679,6 +693,16 @@ Next = function()
     ExecuteInGameThread(Pass)
     started = true
 end
+
+local object = StaticFindObject("/Script/CoreUObject.Default__Object")
+if object:IsValid() then
+    local address = object:GetAddress()
+    safe = Prepare(address) == address
+end
+local pumping = StartPump(true) == true
+if DEBUG or not safe or not pumping then LogNative() end
+if not safe then Log("ERROR: This version of the game is not supported, there will be no effects.") end
+if not pumping then Log("ERROR: Could not start the main loop.") end
 
 ExecuteWithDelay(500, Next)
 
