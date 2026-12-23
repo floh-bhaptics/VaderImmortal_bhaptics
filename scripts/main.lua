@@ -253,6 +253,7 @@ end
 
 local localPlayer
 local playerAddress, playerPath, playerSince, playerPasses, readyAt = nil, nil, 0, 0, nil
+local damageCollection     -- nil: not searched yet, false: not found
 local hands, health, dead, lastHit, hitAt, fall, shakes, holsters, haptics, hitSign
 
 local function ResetState()
@@ -263,6 +264,7 @@ local function ResetState()
     fall     = nil      -- height where a fall began
     shakes   = nil      -- addresses of the camera shakes that are running
     holsters = {}
+    damageCollection = nil
     haptics  = {}       -- controller effects that are running
 end
 hitSign = 0             -- which way the hit direction points, see HitTick
@@ -319,17 +321,60 @@ local function HitTick(player)
     Effect("Hit", 1.0, angle)
 end
 
--- WasRecentlyHit() doesn't notice the hits in the Dojo of episode III. This collects what else
--- could tell their direction.
-local function DescribeDamage(player)
-    local hit = Call(player, "WasRecentlyHit", 5.0, hitLocation, hitDirection)
-    local at, way = ToVector(hitLocation) or {}, ToVector(hitDirection) or {}
-    Debug("Damage without a hit. Last hit: %s, at %.0f %.0f %.0f, direction %.2f %.2f %.2f", tostring(hit),
-        at.X or 0, at.Y or 0, at.Z or 0, way.X or 0, way.Y or 0, way.Z or 0)
-    local turn = Struct(Prop(player, "SM_PlayerDamagePlane"), "RelativeRotation")
-    local ran, text = pcall(function() return string.format("%.0f %.0f %.0f", turn.Pitch, turn.Yaw, turn.Roll) end)
-    Debug("Damage plane: rotation %s, directional %s, opponent %s", ran and text or "unknown",
-        tostring(Value(player, "UsingDirectionalHalo")), ShortName(Prop(player, "EnemyOpponent")))
+-- WasRecentlyHit() doesn't notice all hits. But the red halo at the edge of the view shows where
+-- a hit came from, and the material gets that place from a parameter collection.
+local materialLibrary       -- a class default object, which stays until the game is closed
+
+local function DamageCollection(player)
+    local collection = Prop(player, "PlayerDamageMPC")
+    if collection then return collection, Struct(player, "DamageLocationParameterName") end
+    -- Episodes I and II don't tell the names. The material of the player keeps the collection loaded.
+    if damageCollection == nil then
+        local found = StaticFindObject("/Game/FX/PostPro/Damage/MPC_PlayerDamage.MPC_PlayerDamage")
+        damageCollection = IsValid(found) and found or false
+    end
+    if not damageCollection then return nil end
+    local name
+    Each(damageCollection, "VectorParameters", function(parameter)
+        local text = parameter.ParameterName:ToString():lower()
+        if text:find("location", 1, true) and not text:find("assist", 1, true) then name = parameter.ParameterName end
+    end)
+    return damageCollection, name
+end
+
+local function DamageAngle(player)
+    if not canCall then return nil end
+    if materialLibrary == nil then
+        local found = StaticFindObject("/Script/Engine.Default__KismetMaterialLibrary")
+        materialLibrary = IsValid(found) and found or false
+    end
+    local collection, name = DamageCollection(player)
+    if not materialLibrary or not collection then return nil end
+
+    local function Read(parameter)
+        local color = materialLibrary:GetVectorParameterValue(player, collection, parameter)
+        return color.R, color.G, color.B
+    end
+    if DEBUG then
+        Each(collection, "VectorParameters", function(parameter)
+            Debug("Damage: %s = %.2f %.2f %.2f", parameter.ParameterName:ToString(), Read(parameter.ParameterName))
+        end)
+        Each(collection, "ScalarParameters", function(parameter)
+            Debug("Damage: %s = %.2f", parameter.ParameterName:ToString(),
+                materialLibrary:GetScalarParameterValue(player, collection, parameter.ParameterName))
+        end)
+    end
+    if name == nil then return nil end
+
+    local x, y, z = Read(name)
+    local camera = Prop(Prop(player, "Controller"), "PlayerCameraManager")
+    local center = ToVector(Call(camera, "GetCameraLocation"))
+    if center == nil then return nil end
+    local isPlace = x * x + y * y + z * z > 4       -- otherwise it is already a direction
+    local angle = isPlace and VestAngle(player, x - center.X, y - center.Y) or VestAngle(player, x, y)
+    Debug("Damage: %s %.1f %.1f %.1f, camera at %.1f %.1f %.1f, yaw %.0f, angle %.0f", isPlace and "place" or "direction",
+        x, y, z, center.X, center.Y, center.Z, camera:GetCameraRotation().Yaw, angle or -1)
+    return angle
 end
 
 local function HealthTick(player)
@@ -341,10 +386,14 @@ local function HealthTick(player)
     if new ~= old then Debug("Health %d of %d", value, max) end
 
     -- Damage that HitTick didn't notice
-    if old and new < old and new > 0 and Settled() and NowMs() - hitAt > 400 then
+    if old and new < old and (new > 0 or DEBUG) and Settled() and NowMs() - hitAt > 400 then
         hitAt = NowMs()
-        if DEBUG then DescribeDamage(player) end
-        Effect("Hit")
+        local ran, angle = pcall(DamageAngle, player)
+        if not ran then
+            LogOnce("Could not read the direction of a hit: " .. tostring(angle))
+            angle = nil
+        end
+        if new > 0 then Effect("Hit", 1.0, angle) end
     end
     if new <= 0 and old and old > 0 and not dead and Settled() then Effect("Death") end
     dead = new <= 0
