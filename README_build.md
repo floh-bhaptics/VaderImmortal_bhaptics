@@ -9,7 +9,7 @@ Intensity is 1.0 and there is no direction unless noted. `_l/r` means two events
 | Event | Plays when | Intensity, direction |
 |---|---|---|
 | `heartbeat` | Mod connected; every second below 35 % health | |
-| `hit` | Player is hit | angle of the shot or blade, or of the red damage halo |
+| `hit` | Player is hit | angle of the shot or blade, or of the red damage halo, or of the shooter if the halo shows the player |
 | `lightsaber_l/r` | Lightsaber in the hand is on, restarted every 180 ms | 0.35 - 1.0 by blade speed |
 | `force_l/r` | Something is held or pulled with the Force, restarted every 980 ms | |
 | `grab_l/r` | Hand grabs something, or a hold while climbing | |

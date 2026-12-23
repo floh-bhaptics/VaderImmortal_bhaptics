@@ -321,6 +321,9 @@ local function HitTick(player)
     Effect("Hit", 1.0, angle)
 end
 
+local AT_PLAYER = 50         -- cm, closer than this is the player and not an enemy
+local SHOT_NEAR = 300        -- cm, a shot that may have hit the player
+
 -- WasRecentlyHit() doesn't notice all hits. But the red halo at the edge of the view shows where
 -- a hit came from, and the material gets that place from a parameter collection.
 local materialLibrary       -- a class default object, which stays until the game is closed
@@ -340,6 +343,49 @@ local function DamageCollection(player)
         if text:find("location", 1, true) and not text:find("assist", 1, true) then name = parameter.ParameterName end
     end)
     return damageCollection, name
+end
+
+-- The place is that of the player if the game thinks the player caused the damage, maybe because
+-- the shot was touched by the saber before. The shots still know who fired them or, once they
+-- are deflected, at whom they fly back.
+local function IsAtPlayer(player, at)
+    local function Near(other)
+        return other ~= nil and math.abs(at.X - other.X) < AT_PLAYER and math.abs(at.Y - other.Y) < AT_PLAYER
+    end
+    return Near(LocationOf(player)) or Near(ToVector(Call(Prop(Prop(player, "Controller"), "PlayerCameraManager"), "GetCameraLocation")))
+end
+
+local function ShooterPlace(player)
+    local center = LocationOf(player)
+    if center == nil then return nil end
+    local best, bestDistance, bestTime
+
+    -- This searches all objects of the game, so it's only done for a hit without a direction
+    for _, shot in ipairs(FindAllOf("WKNDEnemyProjectileMovementComponent") or {}) do
+        local path = PathOf(shot)
+        if path and path:find("PersistentLevel", 1, true) then      -- not the templates
+            local at = LocationOf(Call(shot, "GetOwner"))
+            local function Other(name)
+                local ran, actor = pcall(function() return shot[name]:Get() end)
+                local place = ran and IsValid(actor) and LocationOf(actor) or nil
+                if place and IsAtPlayer(player, place) then return nil, "player" end
+                return place, place and ShortName(actor) or "none"
+            end
+            local source, sourceName = Other("SourceActor")
+            local target, targetName = Other("TargetOpponent")
+            local time = Value(shot, "TimeOfActivation") or 0
+            local distance = at and math.sqrt((at.X - center.X) ^ 2 + (at.Y - center.Y) ^ 2 + (at.Z - center.Z) ^ 2) or math.huge
+            Debug("Shot: %.0f cm away, started %.2f, from %s, to %s", distance, time, sourceName, targetName)
+
+            -- The closest one next to the player, or the latest if the one that hit is already gone
+            if distance > SHOT_NEAR then distance = math.huge end
+            local place = source or target
+            if place and (best == nil or distance < bestDistance or distance == bestDistance and time > bestTime) then
+                best, bestDistance, bestTime = place, distance, time
+            end
+        end
+    end
+    return best
 end
 
 local function DamageAngle(player)
@@ -374,6 +420,11 @@ local function DamageAngle(player)
     local angle = isPlace and VestAngle(player, x - center.X, y - center.Y) or VestAngle(player, x, y)
     Debug("Damage: %s %.1f %.1f %.1f, camera at %.1f %.1f %.1f, yaw %.0f, angle %.0f", isPlace and "place" or "direction",
         x, y, z, center.X, center.Y, center.Z, camera:GetCameraRotation().Yaw, angle or -1)
+    if isPlace and IsAtPlayer(player, { X = x, Y = y }) then
+        local place = ShooterPlace(player)
+        angle = place and VestAngle(player, place.X - center.X, place.Y - center.Y)
+        Debug("Damage: that is the player, angle of the shooter %.0f", angle or -1)
+    end
     return angle
 end
 
@@ -478,6 +529,12 @@ local function ForceTick(player, side)
         elseif state == FORCE_THROW_SABER and not Throttled("ForceThrow" .. side, 300) then
             Effect("SaberThrow_" .. side)
         end
+    end
+    if DEBUG then
+        -- How fast the item was when it was let go, which may tell a throw
+        if item == nil and hand.speed then Debug("Force %s: let go at %.0f cm/s", side, hand.speed) end
+        local v = item and ToVector(Call(Call(item, "GetOwner"), "GetVelocity"))
+        hand.speed = v and math.sqrt(v.X * v.X + v.Y * v.Y + v.Z * v.Z) or nil
     end
     hand.force, hand.itemState = state, itemState
 
