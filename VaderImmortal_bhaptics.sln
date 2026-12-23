@@ -1,0 +1,19 @@
+
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "VaderImmortal_bhaptics", "VaderImmortal_bhaptics.vcxproj", "{8B650DFF-7219-4330-B07D-2EF508516395}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Deploy|x64 = Deploy|x64
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{8B650DFF-7219-4330-B07D-2EF508516395}.Deploy|x64.ActiveCfg = Deploy|x64
+		{8B650DFF-7219-4330-B07D-2EF508516395}.Deploy|x64.Build.0 = Deploy|x64
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+EndGlobal
