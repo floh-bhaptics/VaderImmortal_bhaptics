@@ -14,7 +14,7 @@
 local APP_ID  = "6b2be38a9ef0984122e01e0d"
 local API_KEY = "CsluR3DSP09dufzIgmDr"
 
-local MOD_VERSION = "0.1.1"  -- keep in sync with the release tag (v0.1.0)
+local MOD_VERSION = "0.1.2"  -- keep in sync with the release tag (v0.1.0)
 local MOD_TAG     = "[VaderImmortal_bhaptics] "
 local DEBUG       = true     -- true: log effects, state changes and timing. Set to false for a release!
 
@@ -184,9 +184,13 @@ local function Struct(obj, name)
     return ran and value or nil
 end
 
+-- False if game_thread.dll didn't recognize the engine function that is needed to call the game's
+-- functions. Everything that is only read from properties still works then.
+local canCall = false
+
 -- Result of a function of an object, nil if that fails
 local function Call(obj, name, ...)
-    if obj == nil then return nil end
+    if obj == nil or not canCall then return nil end
     local args = { ... }
     local ran, value = pcall(function() return obj[name](obj, table.unpack(args)) end)
     if ran then return value end
@@ -222,7 +226,7 @@ local function ToVector(v)
 end
 
 local function LocationOf(actor)
-    if actor == nil then return nil end
+    if actor == nil or not canCall then return nil end
     local ran, location = pcall(function() return actor:K2_GetActorLocation() end)
     return ran and ToVector(location) or nil
 end
@@ -272,7 +276,7 @@ end
 -- bHaptics angle of a world direction that points from the player to the source.
 -- 0 = front, counter-clockwise: 90 = left, 180 = back, 270 = right. nil if unknown
 local function VestAngle(player, dx, dy)
-    if math.abs(dx) < 0.001 and math.abs(dy) < 0.001 then return nil end
+    if not canCall or math.abs(dx) < 0.001 and math.abs(dy) < 0.001 then return nil end
     local camera = Prop(Prop(player, "Controller"), "PlayerCameraManager")
     local ran, yaw = pcall(function() return camera:GetCameraRotation().Yaw end)
     if not ran or type(yaw) ~= "number" then return nil end
@@ -438,7 +442,7 @@ local function SaberTick(hand, side, saber, first)
     end
 
     if on then
-        local speed = Call(saber, "GetBladeSpeed") or 0
+        local speed = Call(saber, "GetBladeSpeed") or (HUM_SLOW + HUM_FAST) / 2
         hand.topSpeed = math.max(hand.topSpeed or 0, speed)
         if DEBUG and hand.topSpeed > 0 and not Throttled("Speed" .. side, 5000) then
             Debug("Saber %s: top speed %.1f in the last 5 s", side, hand.topSpeed)
@@ -453,7 +457,8 @@ local function SaberTick(hand, side, saber, first)
         Effect("SaberClash_" .. side)
     end
     hand.clash = clash
-    local cutting = on and Call(Prop(saber, "LightsaberBladeComponent"), "IsCutting") == true
+    local blade = Prop(saber, "LightsaberBladeComponent")
+    local cutting = on and (Call(blade, "IsCutting") == true or Value(blade, "bIsCutting") == true)
     if cutting and not hand.cutting and not first and Settled() and not Throttled("Cut" .. side, 200) then
         Effect("SaberCut_" .. side)
     end
@@ -617,7 +622,6 @@ end
 
 local passes, busyMs, statsAt, slowestMs = 0, 0, NowMs(), 0
 local wrongThread, rightThread = 0, false
-local safe = false      -- false: the game's functions can't be called, so only the greeting plays
 
 local function Tick()
     local start = NowMs()
@@ -627,7 +631,7 @@ local function Tick()
         Effect("HeartBeat")
     end
 
-    local player = safe and ReadyPlayer() or nil
+    local player = ReadyPlayer()
     if player ~= nil then
         Part("Left hand",   HandTick,  player, "L")
         Part("Right hand",  HandTick,  player, "R")
@@ -697,11 +701,11 @@ end
 local object = StaticFindObject("/Script/CoreUObject.Default__Object")
 if object:IsValid() then
     local address = object:GetAddress()
-    safe = Prepare(address) == address
+    canCall = Prepare(address) == address
 end
 local pumping = StartPump(true) == true
-if DEBUG or not safe or not pumping then LogNative() end
-if not safe then Log("ERROR: This version of the game is not supported, there will be no effects.") end
+if DEBUG or not canCall or not pumping then LogNative() end
+if not canCall then Log("WARNING: The game's functions can't be called: no hits, health, falling and holsters.") end
 if not pumping then Log("ERROR: Could not start the main loop.") end
 
 ExecuteWithDelay(500, Next)

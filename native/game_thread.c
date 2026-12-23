@@ -66,7 +66,7 @@ static Byte *AddressArgument(void *L)
 {
     Byte *callInfo = *(Byte **)((Byte *)L + 0x20);
     Byte *value = *(Byte **)callInfo + 16;
-    if (value >= *(Byte **)((Byte *)L + 0x10) || value[8] != 0x13) return NULL;
+    if (value >= *(Byte **)((Byte *)L + 0x10) || value[8] != 3) return NULL;     /* LUA_VNUMINT */
     return *(Byte **)value;
 }
 
@@ -143,6 +143,7 @@ __declspec(dllexport) int prepare(void *L)
     int i, k, index, found = -1, matches = 0;
 
     if (object == NULL || processEvent == NULL || map == NULL || (entry = LayoutEntry(map, L"ProcessEvent")) == NULL) {
+        Log("prepare: argument type 0x%02X", *(Byte **)((Byte *)L + 0x20) ? (**(Byte ***)((Byte *)L + 0x20))[24] : 0);
         Log("prepare: missing object %p, ProcessEvent %p or layout %p", (void *)object, (void *)processEvent, (void *)map);
         return 0;
     }
