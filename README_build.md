@@ -10,7 +10,7 @@ Intensity is 1.0 and there is no direction unless noted. `_l/r` means two events
 |---|---|---|
 | `heartbeat` | Mod connected; every second below 35 % health | |
 | `hit` | Player is hit | angle of the shot or blade, or of the red damage halo, or of the shooter if the halo shows the player |
-| `lightsaber_l/r` | Lightsaber in the hand is on, restarted every 180 ms | 0.35 - 1.0 by blade speed |
+| `lightsaber_l/r` | Lightsaber in the hand is on (both hands if both hold it), restarted every 180 ms | 0.35 - 1.0 by blade speed |
 | `force_l/r` | Something is held or pulled with the Force, restarted every 980 ms | |
 | `grab_l/r` | Hand grabs something, or a hold while climbing | |
 | `saberclash_l/r` | Blade against blade | |
@@ -21,9 +21,9 @@ Intensity is 1.0 and there is no direction unless noted. `_l/r` means two events
 | `forcelightning_l/r` | Force lightning, restarted every 980 ms (episode III) | |
 | `recoil_l/r` | Blaster or turret in the hand is fired (episode III) | |
 | `holster_l/r`, `unholster_l/r` | Something is put on or taken from the belt | |
-| `forcechoke` | Player is choked, restarted every 980 ms | |
+| `forcechoke` | Player is choked: camera shake, or the view gets dark, which counts for 2 s and then only while Vader lifts the player (episode III); restarted every 980 ms | |
 | `land` | Landing after a fall | 0.4 - 1.0 by height |
-| `explosion`, `rumble` | Camera shakes, from an explosion or anything else | scale of the shake |
+| `explosion`, `rumble` | Camera shakes, from an explosion or anything else; `explosion` also when a bomb hurts the player, and for the Bright Star at the end of episode III | scale of the shake, 1.0 for bombs |
 | `death` | Health reaches 0 | |
 
 ## How it works
@@ -46,7 +46,7 @@ Open `VaderImmortal_bhaptics.sln` in Visual Studio and build the `Deploy|x64` co
 
 For a release, `MOD_VERSION` in `scripts\main.lua` has to match the release tag and `DEBUG` has to be `false`.
 
-With `DEBUG = true`, effects and changed values are written to `Win64\UE4SS.log`.
+With `DEBUG = true`, effects and changed values are written to `Win64\UE4SS.log`. With `DEBUG_SCENES = true` as well, so are levels and cutscenes, but the game stutters a little every second. `TEST_CHAPTERS = true` unlocks all chapters in the main menu for testing; that is written to the save, so back up `%LOCALAPPDATA%\WKND\Saved\SaveGames` first. All three have to be `false` for a release.
 
 ## Credits
 

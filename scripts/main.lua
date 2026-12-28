@@ -14,9 +14,11 @@
 local APP_ID  = "6b2be38a9ef0984122e01e0d"
 local API_KEY = "CsluR3DSP09dufzIgmDr"
 
-local MOD_VERSION = "1.0.0"  -- keep in sync with the release tag (v1.0.0)
+local MOD_VERSION = "1.0.1"  -- keep in sync with the release tag (v1.0.1)
 local MOD_TAG     = "[VaderImmortal_bhaptics] "
 local DEBUG       = false    -- true: log effects, state changes and timing. Set to false for a release!
+local DEBUG_SCENES = false   -- true: also log cutscenes and levels, with a short stutter every second. Needs DEBUG
+local TEST_CHAPTERS = false  -- true: unlock all chapters in the main menu, to test a certain scene. Back up the saves first!
 
 -- ─── Tuning ───────────────────────────────────────────────────────────────────
 
@@ -36,6 +38,9 @@ local HUM_FAST      = 1200   -- blade speed with full intensity
 local HUM_MAX       = 20000  -- anything faster is a jump, e.g. into the other hand
 local FORCE_MS      = 980    -- Force: the 1 s pattern starts again after this time
 local CHOKE_MS      = 980    -- same for being choked
+local CHOKE_SHORT_MS = 2000  -- darkness alone is a choke for so long, then Vader has to be choking the player
+local CHOKE_MAX_MS  = 20000  -- a choke that seems to be longer isn't one anymore
+local BLAST_NEAR    = 600    -- damage from closer than this (cm) could be a bomb
 
 local LOW_HEALTH    = 0.35   -- heartbeat below this share of the maximum health
 local HEARTBEAT_MS  = 1000
@@ -255,6 +260,7 @@ local localPlayer
 local playerAddress, playerPath, playerSince, playerPasses, readyAt = nil, nil, 0, 0, nil
 local damageCollection     -- nil: not searched yet, false: not found
 local hands, health, dead, lastHit, hitAt, fall, shakes, holsters, haptics, hitSign
+local choke, chokeCollection
 
 local function ResetState()
     StopLoops()
@@ -266,6 +272,8 @@ local function ResetState()
     holsters = {}
     damageCollection = nil
     haptics  = {}       -- controller effects that are running
+    choke    = { idle = {}, last = {}, searches = 0 }     -- see ChokeTick
+    chokeCollection = nil
 end
 hitSign = 0             -- which way the hit direction points, see HitTick
 ResetState()
@@ -328,6 +336,15 @@ local SHOT_NEAR = 300        -- cm, a shot that may have hit the player
 -- a hit came from, and the material gets that place from a parameter collection.
 local materialLibrary       -- a class default object, which stays until the game is closed
 
+local function MaterialLibrary()
+    if not canCall then return nil end
+    if materialLibrary == nil then
+        local found = StaticFindObject("/Script/Engine.Default__KismetMaterialLibrary")
+        materialLibrary = IsValid(found) and found or false
+    end
+    return materialLibrary or nil
+end
+
 local function DamageCollection(player)
     local collection = Prop(player, "PlayerDamageMPC")
     if collection then return collection, Struct(player, "DamageLocationParameterName") end
@@ -388,14 +405,49 @@ local function ShooterPlace(player)
     return best
 end
 
-local function DamageAngle(player)
-    if not canCall then return nil end
-    if materialLibrary == nil then
-        local found = StaticFindObject("/Script/Engine.Default__KismetMaterialLibrary")
-        materialLibrary = IsValid(found) and found or false
+-- Bombs don't shake the camera, so the only sign is that there is one which has just exploded.
+-- The search takes a moment, so it's only done if the damage came from nearby.
+local noBombs = -100000     -- when a search found that this level has no bombs at all
+
+local function HitByBomb(player, place)
+    local center = LocationOf(player)
+    if center == nil or NowMs() - noBombs < 3000 then return false end
+    local function Distance(a, b)
+        return math.sqrt((a.X - b.X) ^ 2 + (a.Y - b.Y) ^ 2 + (a.Z - b.Z) ^ 2)
     end
+    if place and IsAtPlayer(player, place) then place = nil end     -- says nothing about a bomb
+    if place and Distance(place, center) > BLAST_NEAR then return false end
+
+    local hit = false
+    local bombs = FindAllOf("BP_ThermalDetonator_C") or {}
+    for _, bomb in ipairs(bombs) do
+        local at = LocationOf(bomb)
+        if at and Value(bomb, "HasExploded") == true then
+            -- It is used again later, so an old explosion must not count
+            local burning = Value(Prop(bomb, "Explosion_FX"), "bIsActive") == true
+            local distance = Distance(at, center)
+            Debug("Bomb: exploded %.0f cm away, radius %.0f, burning %s, %.0f cm from the damage", distance,
+                Value(bomb, "ExplosionRadius") or -1, tostring(burning), place and Distance(at, place) or -1)
+            local radius = math.max(BLAST_NEAR, 1.5 * (Value(bomb, "ExplosionRadius") or 0))
+            if distance < radius and (burning or place and Distance(at, place) < 150) then hit = true end
+        end
+    end
+    -- The one that Zoe's bomb leaves behind
+    local others = FindAllOf("BP_ZoeDetonatorExplosion_C") or {}
+    for _, blast in ipairs(others) do
+        local at = LocationOf(blast)
+        if at then
+            Debug("Bomb: Zoe's, %.0f cm away", Distance(at, center))
+            if Distance(at, center) < BLAST_NEAR then hit = true end
+        end
+    end
+    if #bombs == 0 and #others == 0 then noBombs = NowMs() end
+    return hit
+end
+
+local function DamageAngle(player)
     local collection, name = DamageCollection(player)
-    if not materialLibrary or not collection then return nil end
+    if not MaterialLibrary() or not collection then return nil end
 
     local function Read(parameter)
         local color = materialLibrary:GetVectorParameterValue(player, collection, parameter)
@@ -425,7 +477,7 @@ local function DamageAngle(player)
         angle = place and VestAngle(player, place.X - center.X, place.Y - center.Y)
         Debug("Damage: that is the player, angle of the shooter %.0f", angle or -1)
     end
-    return angle
+    return angle, isPlace and { X = x, Y = y, Z = z } or nil
 end
 
 local function HealthTick(player)
@@ -437,14 +489,17 @@ local function HealthTick(player)
     if new ~= old then Debug("Health %d of %d", value, max) end
 
     -- Damage that HitTick didn't notice
-    if old and new < old and (new > 0 or DEBUG) and Settled() and NowMs() - hitAt > 400 then
+    if old and new < old and Settled() and NowMs() - hitAt > 400 then
         hitAt = NowMs()
-        local ran, angle = pcall(DamageAngle, player)
+        local ran, angle, place = pcall(DamageAngle, player)
         if not ran then
             LogOnce("Could not read the direction of a hit: " .. tostring(angle))
-            angle = nil
+            angle, place = nil, nil
         end
         if new > 0 then Effect("Hit", 1.0, angle) end
+        local searched, bomb = pcall(HitByBomb, player, place)
+        if not searched then LogOnce("Could not search for bombs: " .. tostring(bomb)) end
+        if searched and bomb and not Throttled("Explosion", 700) then Effect("Explosion") end
     end
     if new <= 0 and old and old > 0 and not dead and Settled() then Effect("Death") end
     dead = new <= 0
@@ -454,6 +509,20 @@ local function HealthTick(player)
 end
 
 -- ─── Camera shakes ────────────────────────────────────────────────────────────
+
+local function World()
+    return Prop(Prop(localPlayer, "ViewportClient"), "World")
+end
+
+-- True if a level whose name contains the text is loaded
+local function InLevel(text)
+    local found = false
+    Each(World(), "Levels", function(level)
+        local path = PathOf(level)
+        if path and path:find(text, 1, true) then found = true end
+    end)
+    return found
+end
 
 local function ShakeTick(player)
     local modifier = Prop(Prop(Prop(player, "Controller"), "PlayerCameraManager"), "CachedCameraShakeMod")
@@ -469,10 +538,103 @@ local function ShakeTick(player)
         local scale = Value(shake, "ShakeScale") or 1
         Debug("Camera shake %s, scale %.2f", name, scale)
         if choking or not Settled() or Throttled("Shake", 300) then return end
-        Effect(name:find("Explosion", 1, true) and "Explosion" or "Rumble", math.max(0.2, math.min(1, scale)))
+        local event = name:find("Explosion", 1, true) and "Explosion" or "Rumble"
+        if event == "Explosion" and Throttled("Explosion", 700) then return end
+        Effect(event, math.max(0.2, math.min(1, scale)))
+        -- In Vader's meditation chamber, this is the Bright Star at the end of episode III
+        if name:find("Earthquake", 1, true) and InLevel("Ep3_MED_") and not Throttled("Explosion", 700) then
+            Effect("Explosion")
+        end
     end)
     shakes = current
-    Loop("ForceChoke", choking, CHOKE_MS)
+    choke.shaking = choking
+end
+
+-- ─── Being choked ─────────────────────────────────────────────────────────────
+-- Not every choke shakes the camera (Vader's in episode III doesn't), but the view gets darker.
+-- Depending on the scene this is a screen effect, a plane in front of the eyes or a parameter of
+-- their material. What is normal for them isn't known, so the first values count as normal.
+
+-- The darkness can stay for a minute after the last choke of episode III. Vader's animation lasts
+-- as long as he lifts the player, but he has to be searched for.
+local function VaderChokes()
+    for _, vader in ipairs(FindAllOf("BP_VaderCharacter_Combat_C") or {}) do
+        local path = PathOf(vader)
+        if path and path:find("PersistentLevel", 1, true) and Call(Prop(vader, "ChokePlayerAnim"), "IsPlaying") == true then
+            return true
+        end
+    end
+    return false
+end
+
+local function ChokeTick(player)
+    local active = {}
+    local function Check(name, value)
+        if type(value) ~= "number" then return end
+        if choke.idle[name] == nil then choke.idle[name] = value end
+        if choke.last[name] == nil or math.abs(value - choke.last[name]) >= 0.1 then
+            Debug("Choke sign %s: %.2f, normal %.2f", name, value, choke.idle[name])
+            choke.last[name] = value
+        end
+        if math.abs(value - choke.idle[name]) > 0.05 then active[#active + 1] = name end
+    end
+
+    local effect = Prop(Prop(World(), "AuthorityGameMode"), "PostProcessCHOKE")
+    if effect then
+        Check("screen", Value(effect, "bEnabled") ~= false and Value(effect, "BlendWeight") or 0)
+    end
+    local plane = Prop(player, "SM_PlayerChokePlane")
+    if plane then
+        Check("plane", Value(plane, "bVisible") ~= false and Value(plane, "bHiddenInGame") ~= true and 1 or 0)
+    end
+    local library = MaterialLibrary()
+    if library then
+        -- It isn't always there right after a level was loaded
+        if chokeCollection == nil and choke.searches < 5 and not Throttled("ChokeSearch", 3000) then
+            choke.searches = choke.searches + 1
+            local found = StaticFindObject("/Game/FX/PostPro/ForceChoke/MPC_ForceChoke.MPC_ForceChoke")
+            chokeCollection = IsValid(found) and found or nil
+            Debug("Choke parameters %s", chokeCollection and "found" or "not found")
+        end
+        if chokeCollection then
+            local count = 0
+            Each(chokeCollection, "ScalarParameters", function(parameter)
+                count = count + 1
+                local name = parameter.ParameterName:ToString()
+                local value = library:GetScalarParameterValue(player, chokeCollection, parameter.ParameterName)
+                if type(value) ~= "number" and not choke.unreadable then
+                    choke.unreadable = true
+                    Debug("Choke parameter %s can't be read: %s", name, tostring(value))
+                end
+                Check(name, value)
+            end)
+            if count == 0 then
+                Debug("Choke parameters are empty")
+                chokeCollection = nil       -- search again
+            end
+        end
+    end
+
+    local dark = #active > 0
+    if not dark then
+        choke.darkSince, choke.vader = nil, nil
+    elseif choke.darkSince == nil then
+        choke.darkSince = NowMs()
+        Debug("Choke: dark because of %s", table.concat(active, ", "))
+    elseif NowMs() - choke.darkSince > CHOKE_SHORT_MS and (choke.vader or NowMs() - choke.darkSince < 3 * CHOKE_SHORT_MS)
+        and not Throttled("Vader", 1000) then
+        local vader = VaderChokes()
+        if vader ~= choke.vader then Debug("Choke: Vader is %s the player", vader and "lifting" or "not lifting") end
+        choke.vader = vader
+    end
+    local choking = choke.shaking == true
+        or dark and (NowMs() - choke.darkSince < CHOKE_SHORT_MS or choke.vader == true)
+    if not choking then
+        choke.since = nil
+    elseif choke.since == nil then
+        choke.since = NowMs()
+    end
+    Loop("ForceChoke", choking and NowMs() - choke.since < CHOKE_MAX_MS and Settled(), CHOKE_MS)
 end
 
 -- ─── Falling ──────────────────────────────────────────────────────────────────
@@ -564,12 +726,32 @@ local SABER_POWER_UP, SABER_ON = 4, 5
 
 local CONTROLLERS = { L = "L_MotionController", R = "R_MotionController" }
 
+local OTHER = { L = "R", R = "L" }
+
+-- True if the other hand holds the same saber. That hand doesn't know about the saber by itself.
+local function InBothHands(saber)
+    if Value(saber, "bIsHeldInBothHands") == true then return true end
+    local solver = Prop(Prop(saber, "GrabbableComponent"), "ItemSolver")
+    local count = solver and Call(solver, "GetNumGrabbers")
+    return type(count) == "number" and count >= 2
+end
+
 local function SaberTick(hand, side, saber, first)
+    local other = OTHER[side]
+    local both = hands[other].held ~= hand.held and InBothHands(saber)
+    if both ~= (hand.both or false) then Debug("Saber %s: %s", side, both and "in both hands" or "in one hand") end
+    hand.both = both
+    local function SaberEffect(event, key, ms)
+        for _, s in ipairs(both and { side, other } or { side }) do
+            if key == nil or not Throttled(key .. s, ms) then Effect(event .. "_" .. s) end
+        end
+    end
+
     local state = Value(saber, "PrivateBladeStateVar")
     local on = state == SABER_POWER_UP or state == SABER_ON
     if on ~= hand.saberOn then
         Debug("Saber %s: state %s", side, tostring(state))
-        if not first and Settled() then Effect((on and "SaberOn_" or "SaberOff_") .. side) end
+        if not first and Settled() then SaberEffect(on and "SaberOn" or "SaberOff") end
         hand.saberOn = on
     end
 
@@ -581,19 +763,22 @@ local function SaberTick(hand, side, saber, first)
             Debug("Saber %s: top speed %.1f in the last 5 s", side, hand.topSpeed)
             hand.topSpeed = 0
         end
-        Loop("Lightsaber_" .. side, true, HUM_MS, HUM_IDLE + (1 - HUM_IDLE) * Share(speed, HUM_SLOW, HUM_FAST))
+        local hum = HUM_IDLE + (1 - HUM_IDLE) * Share(speed, HUM_SLOW, HUM_FAST)
+        Loop("Lightsaber_" .. side, true, HUM_MS, hum)
+        if both then Loop("Lightsaber_" .. other, true, HUM_MS, hum) end
     end
+    hands[other].assists = on and both
 
     -- Blade against blade, and cutting through something
     local clash = Value(saber, "bSaberClash") == true or Value(saber, "bSaberParry") == true
-    if clash and not hand.clash and not first and Settled() and not Throttled("Clash" .. side, 200) then
-        Effect("SaberClash_" .. side)
+    if clash and not hand.clash and not first and Settled() then
+        SaberEffect("SaberClash", "Clash", 200)
     end
     hand.clash = clash
     local blade = Prop(saber, "LightsaberBladeComponent")
     local cutting = on and (Call(blade, "IsCutting") == true or Value(blade, "bIsCutting") == true)
-    if cutting and not hand.cutting and not first and Settled() and not Throttled("Cut" .. side, 200) then
-        Effect("SaberCut_" .. side)
+    if cutting and not hand.cutting and not first and Settled() then
+        SaberEffect("SaberCut", "Cut", 200)
     end
     hand.cutting = cutting
 end
@@ -601,6 +786,7 @@ end
 local function HandTick(player, side)
     local hand, controller = hands[side], Prop(player, CONTROLLERS[side])
     if controller == nil then
+        hands[OTHER[side]].assists = nil
         StopLoop("Lightsaber_" .. side)
         return
     end
@@ -625,8 +811,12 @@ local function HandTick(player, side)
     hand.climbing = climbing
 
     local isSaber = held ~= nil and Value(held, "PrivateBladeStateVar") ~= nil
-    if isSaber then SaberTick(hand, side, held, first) end
-    if not (isSaber and hand.saberOn) then StopLoop("Lightsaber_" .. side) end
+    if isSaber then
+        SaberTick(hand, side, held, first)
+    else
+        hands[OTHER[side]].assists, hand.both = nil, nil
+    end
+    if not (isSaber and hand.saberOn) and not hand.assists then StopLoop("Lightsaber_" .. side) end
 
     -- Blasters and the turret remember when they were fired
     local fired = held and Value(held, "LastFireTime")
@@ -681,11 +871,118 @@ local function HapticsTick(player)
     haptics = current
 end
 
+-- ─── Cutscenes ────────────────────────────────────────────────────────────────
+-- Only for finding out what happens in a scene. One of the searches is done every second.
+
+local scenes, sceneStep = {}, 0
+
+local function SceneTick(player)
+    if Throttled("Scenes", 1000) then return end
+    local function Changed(key, value, text)
+        if scenes[key] == value then return end
+        scenes[key] = value
+        Debug("Scene: %s", text)
+    end
+
+    Each(World(), "Levels", function(level)
+        local path = PathOf(level)
+        if path then Changed(path, true, "level " .. path) end
+    end)
+    local camera = Prop(Prop(player, "Controller"), "PlayerCameraManager")
+    local fade = Value(camera, "FadeAmount")
+    if fade then
+        fade = math.floor(fade * 10 + 0.5) / 10
+        Changed("fade", fade, "fade " .. fade)
+    end
+
+    local at = LocationOf(player)
+    if at then
+        local height = math.floor(at.Z / 10 + 0.5) * 10
+        Changed("height", height, "player at height " .. height)
+    end
+
+    sceneStep = (sceneStep + 1) % 2
+    if sceneStep == 0 then
+        for _, vader in ipairs(FindAllOf("BP_VaderCharacter_Combat_C") or {}) do
+            local timeline = Prop(vader, "ChokePlayerAnim")
+            if timeline then
+                local playing = tostring(Call(timeline, "IsPlaying"))
+                Changed(PathOf(vader), playing, ShortName(vader) .. ", choke animation playing: " .. playing)
+                local cinematic = tostring(Value(vader, "CineAnimIndex")) .. ", stabbing: " .. tostring(Value(vader, "IsStabbingPlayer"))
+                Changed("cinematic", cinematic, ShortName(vader) .. ", cinematic " .. cinematic)
+            end
+        end
+    else
+        for _, sequence in ipairs(FindAllOf("LevelSequencePlayer") or {}) do
+            local name = ShortName(Prop(sequence, "Sequence"))
+            if name ~= "none" and Call(sequence, "IsPlaying") == true then
+                Debug("Scene: sequence %s at %.1f of %.1f s", name, Call(sequence, "GetPlaybackPosition") or -1,
+                    Value(sequence, "EndTime") or -1)
+            end
+        end
+    end
+end
+
+-- ─── Chapters ─────────────────────────────────────────────────────────────────
+-- The menu only offers chapters up to the highest checkpoint of the save. This raises it and
+-- saves that, also if the story wasn't started yet. The menu shows it when it's loaded again.
+
+local chaptersFor, chapterTries = nil, 0     -- address of the player in the menu where this was done
+
+local function ChapterTick(player)
+    if chaptersFor == playerAddress or not playerPath:find("MainMenu", 1, true) or Throttled("Chapters", 1000) then return end
+    local items, order = {}, nil
+    for _, item in ipairs(FindAllOf("ChapterSelectMenuItem") or {}) do
+        local path = PathOf(item)
+        if path and path:find("PersistentLevel", 1, true) then      -- not the templates
+            items[#items + 1] = item
+            order = order or Prop(item, "CheckpointOrderData")
+        end
+    end
+    local instance = Prop(World(), "OwningGameInstance")
+    order = order or Prop(instance, "EP1_CheckpointProgressionOrder")
+    if order == nil then
+        for _, found in ipairs(FindAllOf("WKNDCheckpointProgressionOrder") or {}) do
+            if ShortName(found):sub(1, 9) ~= "Default__" then order = found end
+        end
+    end
+    local save = Prop(instance, "SaveGameInstance")
+    if order == nil or save == nil then
+        chapterTries = chapterTries + 1
+        if chapterTries < 10 then return end        -- maybe not there yet
+        chaptersFor, chapterTries = playerAddress, 0
+        return Log("Chapters: failed, checkpoints " .. ShortName(order) .. ", save " .. ShortName(save))
+    end
+    chaptersFor, chapterTries = playerAddress, 0
+
+    local last, lastChapter, count = nil, nil, 0
+    Each(order, "CheckpointOrder", function(checkpoint)
+        if not IsValid(checkpoint) then return end
+        last, count = checkpoint, count + 1
+        local isChapter = Value(checkpoint, "bChapterCheckpoint") == true
+        if isChapter and not ShortName(checkpoint):find("Credits", 1, true) then lastChapter = checkpoint end
+        Log("Chapters: " .. count .. " " .. ShortName(checkpoint) .. (isChapter and " (chapter)" or ""))
+    end)
+    if last == nil then return Log("Chapters: failed, the list of checkpoints is empty") end
+
+    local function State(when)
+        Log("Chapters: " .. when .. ": highest checkpoint " .. ShortName(Prop(save, "HighestUnlockedCheckpoint")) ..
+            ", story continues at " .. ShortName(Prop(save, "ProgressionCheckpoint")))
+    end
+    State("before")
+    save.HighestUnlockedCheckpoint = last
+    -- Without a started story, the menu might not offer any chapters
+    if Prop(save, "ProgressionCheckpoint") == nil then save.ProgressionCheckpoint = lastChapter or last end
+    for _, item in ipairs(items) do Call(item, "UnlockItem") end
+    State("after")
+    Log("Chapters: " .. #items .. " in the menu, unlocked: " .. tostring(Call(instance, "IsCheckpointUnlocked", last, order)) ..
+        ", saved: " .. tostring(Call(instance, "AttemptSaveGame")))
+end
+
 -- ─── Player ───────────────────────────────────────────────────────────────────
 
 local function Paused()
-    local world = Prop(Prop(localPlayer, "ViewportClient"), "World")
-    return Prop(Prop(Prop(world, "PersistentLevel"), "WorldSettings"), "Pauser") ~= nil
+    return Prop(Prop(Prop(World(), "PersistentLevel"), "WorldSettings"), "Pauser") ~= nil
 end
 
 -- The player once it is safe to call its functions, otherwise nil. The pawn is taken from
@@ -778,8 +1075,11 @@ local function Tick()
         if not Throttled("Slow", SLOW_MS) then
             Part("Health",   HealthTick,  player)
             Part("Shakes",   ShakeTick,   player)
+            Part("Choke",    ChokeTick,   player)
             Part("Falling",  FallTick,    player)
             Part("Holsters", HolsterTick, player)
+            if TEST_CHAPTERS then Part("Chapters", ChapterTick, player) end
+            if DEBUG and DEBUG_SCENES then Part("Scenes", SceneTick, player) end
         end
     end
 
@@ -846,4 +1146,5 @@ if not pumping then Log("ERROR: Could not start the main loop.") end
 
 ExecuteWithDelay(500, Next)
 
-Log("Version " .. MOD_VERSION .. " loaded" .. (DEBUG and " (debug logging on)" or "") .. ", waiting for the player...")
+Log("Version " .. MOD_VERSION .. " loaded" .. (DEBUG and " (debug logging on)" or "") ..
+    (TEST_CHAPTERS and " (unlocking chapters)" or "") .. ", waiting for the player...")
