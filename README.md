@@ -7,8 +7,8 @@ bhaptics support for Vader Immortal, episodes I, II and III (PC / Rift version)
 3. Start the bHaptics Player, then the game. There should be a heartbeat on startup to show you that the mod is working.
 
 ## Supported effects
-- **Lightsaber:** humming, stronger when you swing it, clashing, cutting, deflecting, switching on and off, throwing
+- **Lightsaber:** humming, stronger when you swing it, clashing, cutting, deflecting, switching on and off, throwing, also when you hold it with both hands
 - **Force:** grabbing, throwing, lightning
-- **Damage:** hits, being choked, heartbeat at low health, death
+- **Damage:** hits with direction, being choked, heartbeat at low health, death
 - **Hands:** grabbing, climbing, holsters, blaster recoil
 - **Surroundings:** explosions, rumbling, landing after a fall
